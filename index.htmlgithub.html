@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shop billing and stock</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f6f4f1;--card:#fff;--ink:#1f1b18;--mut:#6f675f;--line:#e2ddd6;--acc:#7a2e52;--on:#fff;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171412;--card:#221e1b;--ink:#f1ece7;--mut:#a89f96;--line:#3a342f;--acc:#e58fb6;--on:#2a0f1d;--bad:#ff8a80}}
+:root[data-theme=dark]{--bg:#171412;--card:#221e1b;--ink:#f1ece7;--mut:#a89f96;--line:#3a342f;--acc:#e58fb6;--on:#2a0f1d;--bad:#ff8a80}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main,header,nav{max-width:600px;margin:auto}header{padding:14px 14px 0}h1{font-size:20px;margin:0}main{padding:12px 14px 90px}
+h2{font-size:17px;margin:18px 0 8px}
+input,select,button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:10px;width:100%;min-width:0}
+button{cursor:pointer;font-weight:600}button.p{background:var(--acc);color:var(--on);border-color:var(--acc)}button:disabled{opacity:.5}
+label{display:block;font-size:13px;color:var(--mut);margin-top:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1;min-width:0}.row>.fix{flex:0 0 auto;width:auto}
+.mut{color:var(--mut);font-size:13px}.bad{color:var(--bad);font-weight:600;font-size:13px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line)}
+nav button[aria-current=true]{background:var(--acc);color:var(--on)}
+#msg{min-height:20px;font-size:14px;color:var(--acc);margin-top:4px}
+#login{position:fixed;inset:0;background:var(--bg);padding:24px;z-index:9;overflow:auto}#login>div{max-width:400px;margin:auto}#login[hidden]{display:none}
+</style>
+</head>
+<body>
+<header><h1 id="shop">My shop</h1><div id="msg" role="status">Loading…</div></header>
+<main id="view"></main>
+<nav id="nav"></nav>
+<div id="login"><div><h1>Shop login</h1><form id="lf"><label for="em">Email</label><input id="em" type="email" autocomplete="username" required><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required><p></p><button class="p">Log in</button></form><p id="le" class="bad" role="alert"></p></div></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// Firebase project settings
+const FIREBASE_CONFIG={apiKey:"AIzaSyACPwPsykDlLbG-P3a9j4LyEP4EU_LfGLY",authDomain:"shop-lune.firebaseapp.com",projectId:"shop-lune",appId:"1:355975611919:web:5c3443a8e0fbd21e54057a"};
+</script>
+<script>
+const S={items:[],inv:[],shop:{name:"",phone:""}};
+let db=null,fs=null,dl={save:async({filename,data})=>{const a=el("a",{href:URL.createObjectURL(data),download:filename});document.body.append(a);a.click();a.remove()}},ready={},tab="bill",q="",open=null,edit=null,busy=false;
+let draft={cust:"",lines:[]};
+const $=id=>document.getElementById(id);
+function el(tag,props,...kids){const e=document.createElement(tag);for(const[k,v]of Object.entries(props||{})){if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else if(v!=null)e[k]=v}for(const k of kids.flat())if(k!=null&&k!==false)e.append(k);return e}
+const money=n=>"₹"+(Math.round(n*100)/100).toLocaleString("en-IN");
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const say=t=>$("msg").textContent=t;
+const loaded=()=>ready.items&&ready.inv&&ready.shop;
+const total=l=>l.reduce((s,x)=>s+x.qty*x.price,0);
+function field(label,id,val,type){return [el("label",{htmlFor:id},label),el("input",{id,value:val??"",type:type||"text",inputMode:type==="number"?"decimal":undefined,step:type==="number"?"any":undefined,min:type==="number"?0:undefined})]}
+function warn(i){const w=[];if(i.stock<=i.low)w.push(i.stock<=0?"Out of stock":"Low stock");if(i.expiry){const d=(new Date(i.expiry)-new Date(today()))/864e5;if(d<0)w.push("Expired");else if(d<=60)w.push("Expires soon")}return w.join(" · ")}
+async function run(fn){if(busy)return;if(!db||!loaded()){say("Still loading. Please wait.");return}busy=true;say("Saving…");try{await fn()}catch(e){say(e.shop?e.message:"Could not save. Check your internet, then check Items and Invoices before trying again.")}busy=false;render()}
+
+function matches(){const t=q.toLowerCase();return S.items.filter(i=>(i.name+" "+i.code+" "+i.cat+" "+i.details).toLowerCase().includes(t)).sort((a,b)=>a.name.localeCompare(b.name))}
+function searchBox(draw){const list=el("div");const box=el("input",{id:"q",value:q,placeholder:"Search name or code",oninput:e=>{q=e.target.value;draw(list)}});draw(list);return [box,list]}
+
+function billView(){
+ const pick=list=>list.replaceChildren(...(q?matches().slice(0,8):[]).map(i=>el("button",{className:"card",onclick:()=>{const l=draft.lines.find(x=>x.id===i.id);if(l)l.qty++;else draft.lines.push({id:i.id,name:i.name,qty:1,price:i.price});q="";render()}},i.name+" · "+money(i.price)+" · "+i.stock+" left")));
+ const tot=el("h2",null,"Total "+money(total(draft.lines)));
+ const lines=draft.lines.map((l,n)=>el("div",{className:"card"},
+  el("div",{className:"row"},el("b",null,l.name),el("button",{className:"fix",onclick:()=>{draft.lines.splice(n,1);render()}},"Remove")),
+  el("div",{className:"row"},...["qty","price"].map(k=>el("div",null,el("label",null,k==="qty"?"Qty":"Price ₹"),el("input",{type:"number",inputMode:"decimal",min:0,step:k==="qty"?1:"any",value:l[k],ariaLabel:k+" "+l.name,oninput:e=>{l[k]=Number(e.target.value)||0;tot.textContent="Total "+money(total(draft.lines))}}))))));
+ return [el("h2",null,"New invoice"),el("input",{placeholder:"Customer name (optional)",value:draft.cust,ariaLabel:"Customer name",oninput:e=>draft.cust=e.target.value}),el("label",null,"Add item"),...searchBox(pick),
+  S.items.length?null:el("p",{className:"mut"},"Start by adding your products in the Items tab."),...lines,tot,
+  el("button",{className:"p",disabled:!draft.lines.length,onclick:saveBill},"Save invoice")];
+}
+function saveBill(){
+ for(const l of draft.lines){const i=S.items.find(x=>x.id===l.id);if(!i){say(l.name+" was deleted. Remove it from the bill.");return}if(!Number.isInteger(l.qty)||l.qty<1){say("Enter a whole quantity for "+l.name);return}if(l.qty>i.stock){say("Only "+i.stock+" left of "+l.name+". Add stock in Items first.");return}}
+ run(async()=>{
+  const id="b"+Date.now(),lines=draft.lines.map(l=>({...l})),cust=draft.cust.trim();
+  const no=await fs.runTransaction(async t=>{
+   const c=await t.get(ref("settings/counter"));const n=(c.exists?c.data().no:0)+1;
+   const left=[];
+   for(const l of lines){const d=await t.get(ref("items/"+l.id));if(!d.exists)stop(l.name+" was deleted. Remove it from the bill.");const s=d.data().stock-l.qty;if(s<0)stop("Only "+d.data().stock+" left of "+l.name+".");left.push([l.id,s])}
+   t.set(ref("settings/counter"),{no:n});
+   t.set(ref("invoices/"+id),{no:n,date:today(),cust,lines,total:total(lines),cancelled:false});
+   for(const[i,s]of left)t.update(ref("items/"+i),{stock:s});
+   return n;
+  });
+  draft={cust:"",lines:[]};open=id;tab="inv";say("Invoice "+no+" saved");
+ });
+}
+
+function itemsView(){
+ if(edit)return itemForm();
+ const draw=list=>list.replaceChildren(...matches().map(i=>el("button",{className:"card",onclick:()=>{edit=i.id;render()}},el("div",null,i.name+" · "+money(i.price)),el("div",{className:"mut"},[i.code,i.cat,i.details,i.stock+" in stock"].filter(Boolean).join(" · ")),el("div",{className:"bad"},warn(i)))));
+ const n=S.items.filter(i=>warn(i)).length;
+ return [el("button",{className:"p",onclick:()=>{edit="new";render()}},"+ Add item"),el("p",{className:n?"bad":"mut"},S.items.length+" items"+(n?" · "+n+" need attention":"")),...searchBox(draw)];
+}
+function itemForm(){
+ const i=S.items.find(x=>x.id===edit)||{};const isNew=!i.id;let sure=false;
+ const cat=el("select",{id:"f_cat"},["Ornaments","Bags","Skincare","Other"].map(c=>el("option",{value:c},c)));cat.value=i.cat||"Ornaments";
+ const save=()=>{
+  const v=id=>$(id).value.trim(),name=v("f_name"),price=Number(v("f_price")),low=Number(v("f_low")),add=Number(v(isNew?"f_stock":"f_add")),code=v("f_code");
+  if(!name||v("f_price")===""||price<0){say("Enter the item name and price.");return}
+  if(!Number.isInteger(add)||(isNew&&add<0)){say("Stock must be a whole number.");return}
+  if(code&&S.items.some(x=>x.id!==i.id&&x.code.toLowerCase()===code.toLowerCase())){say("That code is already used.");return}
+  run(async()=>{
+   const id=i.id||"i"+Date.now();
+   await fs.runTransaction(async t=>{
+    const d=await t.get(ref("items/"+id));
+    if(!isNew&&!d.exists)stop("This item was deleted on the other login.");
+    const stock=(d.exists?d.data().stock:0)+add;
+    if(stock<0)stop("Stock cannot go below zero.");
+    t.set(ref("items/"+id),{name,code,cat:cat.value,details:v("f_det"),price,low,stock,expiry:v("f_exp")});
+   });
+   edit=null;say(name+" saved");
+  });
+ };
+ return [el("h2",null,isNew?"Add item":"Edit item"),...field("Item name","f_name",i.name),...field("Code (optional)","f_code",i.code),el("label",{htmlFor:"f_cat"},"Category"),cat,...field("Colour, size or design","f_det",i.details),...field("Selling price ₹","f_price",i.price,"number"),
+  ...(isNew?field("Stock you have now","f_stock","","number"):[el("p",null,"In stock: "+i.stock),...field("Add new stock (use minus to remove)","f_add","","text")]),
+  ...field("Warn when stock is at or below","f_low",i.low??2,"number"),...field("Expiry date (skincare)","f_exp",i.expiry,"date"),
+  el("p"),el("button",{className:"p",onclick:save},"Save item"),el("p"),el("button",{onclick:()=>{edit=null;render()}},"Back"),
+  isNew?null:el("p",null,el("button",{onclick:e=>{if(!sure){sure=true;e.target.textContent="Tap again to delete";return}run(async()=>{await db.doc("items/"+i.id).delete();edit=null;say("Item deleted")})}},"Delete item"))];
+}
+
+function billText(b){return [S.shop.name||"Invoice",S.shop.phone,"Invoice "+b.no+" · "+b.date,b.cust&&"Customer: "+b.cust,"",...b.lines.map(l=>l.name+"  "+l.qty+" × "+money(l.price)+" = "+money(l.qty*l.price)),"","Total: "+money(b.total),b.cancelled?"CANCELLED":"Thank you!"].filter(x=>x!==false&&x!==undefined).join("\n")}
+async function savePicture(b){
+ const c=document.createElement("canvas"),g=c.getContext("2d"),W=640,font="24px system-ui,sans-serif";g.font=font;
+ const rows=[];for(const p of billText(b).split("\n")){let line="";for(const w of p.split(" ")){const t=line?line+" "+w:w;if(line&&g.measureText(t).width>W-60){rows.push(line);line=w}else line=t}rows.push(line)}
+ c.width=W;c.height=rows.length*36+60;g.fillStyle="#fff";g.fillRect(0,0,W,c.height);g.fillStyle="#111";g.font=font;rows.forEach((r,n)=>g.fillText(r,30,55+n*36,W-60));
+ try{const blob=await new Promise(r=>c.toBlob(r,"image/png"));await dl.save({filename:"invoice-"+b.no+".png",data:blob});say("Picture saved")}catch(e){say("Picture was not saved. You can use Copy text.")}
+}
+function cancelBill(b){run(async()=>{
+ await fs.runTransaction(async t=>{
+  const d=await t.get(ref("invoices/"+b.id));if(!d.exists||d.data().cancelled)stop("This bill is already cancelled.");
+  const back=[];for(const l of d.data().lines){const i=await t.get(ref("items/"+l.id));if(i.exists)back.push([l.id,i.data().stock+l.qty])}
+  t.update(ref("invoices/"+b.id),{cancelled:true});
+  for(const[i,s]of back)t.update(ref("items/"+i),{stock:s});
+ });
+ say("Invoice "+b.no+" cancelled. Stock returned.");
+})}
+function invView(){
+ const day=S.inv.filter(b=>b.date===today()&&!b.cancelled);
+ return [el("h2",null,"Today: "+money(day.reduce((s,b)=>s+b.total,0))+" from "+day.length+" bills"),
+  ...[...S.inv].sort((a,b)=>b.no-a.no).map(b=>{let sure=false;return el("div",{className:"card"},
+   el("button",{onclick:()=>{open=open===b.id?null:b.id;render()}},"#"+b.no+" · "+(b.cust||"Customer")+" · "+money(b.total)+(b.cancelled?" (cancelled)":"")),
+   open===b.id?[el("pre",{style:"white-space:pre-wrap;font:inherit"},billText(b)),
+    el("div",{className:"row"},el("button",{className:"p",onclick:async()=>{try{await navigator.clipboard.writeText(billText(b));say("Copied. Paste it in WhatsApp.")}catch(e){say("Could not copy. Press and hold the bill to select it.")}}},"Copy text"),dl?el("button",{onclick:()=>savePicture(b)},"Save picture"):null),
+    b.cancelled?null:el("p",null,el("button",{onclick:e=>{if(!sure){sure=true;e.target.textContent="Tap again to cancel bill";return}cancelBill(b)}},"Cancel bill"))]:null)})];
+}
+function shopView(){return [el("h2",null,"Shop details on invoices"),...field("Shop name","s_name",S.shop.name),...field("Phone","s_phone",S.shop.phone,"tel"),el("p"),el("button",{className:"p",onclick:()=>{const d={name:$("s_name").value.trim(),phone:$("s_phone").value.trim()};run(async()=>{await db.doc("settings/shop").set(d);say("Shop details saved")})}},"Save"),el("p"),el("button",{onclick:()=>firebase.auth().signOut()},"Log out")]}
+
+function render(){
+ const a=document.activeElement,id=a&&a.id,typed={};
+ if(tab==="shop"||edit)$("view").querySelectorAll("[id^=f_],[id^=s_]").forEach(e=>{if(e.dataset.d)typed[e.id]=e.value});
+ $("shop").textContent=S.shop.name||"My shop";
+ $("view").replaceChildren(...{bill:billView,items:itemsView,inv:invView,shop:shopView}[tab]().flat().filter(Boolean));
+ for(const[k,v]of Object.entries(typed))if($(k)){$(k).value=v;$(k).dataset.d=1}
+ if(id&&$(id))$(id).focus();
+ $("nav").replaceChildren(...[["bill","Bill"],["items","Items"],["inv","Invoices"],["shop","Shop"]].map(([k,t])=>el("button",{ariaCurrent:String(tab===k),onclick:()=>{tab=k;q="";edit=null;$("view").replaceChildren();render();scrollTo(0,0)}},t)));
+}
+$("view").addEventListener("input",e=>e.target.dataset.d=1);
+render();
+const BASE="shops/main/";
+const ref=p=>fs.doc(BASE+p);
+const stop=m=>{const e=new Error(m);e.shop=true;throw e};
+function connect(){
+ if(FIREBASE_CONFIG.apiKey.startsWith("PASTE")){$("le").textContent="Setup is not finished: add your Firebase settings to this file.";return}
+ if(!window.firebase){$("le").textContent="No internet. Connect and reload.";return}
+ firebase.initializeApp(FIREBASE_CONFIG);
+ const auth=firebase.auth();fs=firebase.firestore();let started=false;
+ $("lf").addEventListener("submit",e=>{e.preventDefault();$("le").textContent="";auth.signInWithEmailAndPassword($("em").value,$("pw").value).catch(()=>$("le").textContent="Could not log in. Check email, password and internet.")});
+ auth.onAuthStateChanged(u=>{
+  if(!u){if(started)location.reload();return}
+  if(started)return;started=true;$("login").hidden=true;$("pw").value="";
+  
+  const wrap=r=>({onSnapshot:(f,err)=>r.onSnapshot({includeMetadataChanges:true},f,err),set:v=>r.set(v),update:v=>r.update(v),delete:()=>r.delete()});
+  db={doc:p=>wrap(fs.doc(BASE+p)),collection:p=>wrap(fs.collection(BASE+p))};
+  listen();
+ });
+}
+function listen(){
+ const fail=()=>say("Could not load your data. Close and open the app again.");
+ const done=(k,snap)=>{if(!snap.metadata?.fromCache)ready[k]=true;if(loaded()&&$("msg").textContent==="Loading…")say("");render()};
+ db.collection("items").onSnapshot(s=>{S.items=s.docs.map(d=>({...d.data(),id:d.id}));done("items",s)},fail);
+ db.collection("invoices").onSnapshot(s=>{S.inv=s.docs.map(d=>({...d.data(),id:d.id}));done("inv",s)},fail);
+ db.doc("settings/shop").onSnapshot(s=>{if(s.exists)S.shop=s.data();done("shop",s)},fail);
+}
+connect();
+</script>
+</body>
+</html>
