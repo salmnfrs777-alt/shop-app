@@ -21,12 +21,15 @@ nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;padding:8px 8px 
 nav button[aria-current=true]{background:var(--acc);color:var(--on)}
 #msg{min-height:20px;font-size:14px;color:var(--acc);margin-top:4px}
 #login{position:fixed;inset:0;background:var(--bg);padding:24px;z-index:9;overflow:auto}#login>div{max-width:400px;margin:auto}#login[hidden]{display:none}
+#print{display:none}
+@media print{body{background:#fff;color:#000}body>*{display:none!important}body>#print{display:block!important;white-space:pre-wrap;font:14px/1.5 system-ui,sans-serif;padding:4mm}@page{margin:4mm}}
 </style>
 </head>
 <body>
 <header><h1 id="shop">My shop</h1><div id="msg" role="status">Loading…</div></header>
 <main id="view"></main>
 <nav id="nav"></nav>
+<div id="print"></div>
 <div id="login"><div><h1>Shop login</h1><form id="lf"><label for="em">Email</label><input id="em" type="email" autocomplete="username" required><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required><p></p><button class="p">Log in</button></form><p id="le" class="bad" role="alert"></p></div></div>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -135,7 +138,7 @@ function invView(){
   ...[...S.inv].sort((a,b)=>b.no-a.no).map(b=>{let sure=false;return el("div",{className:"card"},
    el("button",{onclick:()=>{open=open===b.id?null:b.id;render()}},"#"+b.no+" · "+(b.cust||"Customer")+" · "+money(b.total)+(b.cancelled?" (cancelled)":"")),
    open===b.id?[el("pre",{style:"white-space:pre-wrap;font:inherit"},billText(b)),
-    el("div",{className:"row"},el("button",{className:"p",onclick:async()=>{try{await navigator.clipboard.writeText(billText(b));say("Copied. Paste it in WhatsApp.")}catch(e){say("Could not copy. Press and hold the bill to select it.")}}},"Copy text"),dl?el("button",{onclick:()=>savePicture(b)},"Save picture"):null),
+    el("div",{className:"row"},el("button",{className:"p",onclick:async()=>{try{await navigator.clipboard.writeText(billText(b));say("Copied. Paste it in WhatsApp.")}catch(e){say("Could not copy. Press and hold the bill to select it.")}}},"Copy text"),el("button",{onclick:()=>{$("print").textContent=billText(b);window.print()}},"Print"),dl?el("button",{onclick:()=>savePicture(b)},"Save picture"):null),
     b.cancelled?null:el("p",null,el("button",{onclick:e=>{if(!sure){sure=true;e.target.textContent="Tap again to cancel bill";return}cancelBill(b)}},"Cancel bill"))]:null)})];
 }
 function shopView(){return [el("h2",null,"Shop details on invoices"),...field("Shop name","s_name",S.shop.name),...field("Phone","s_phone",S.shop.phone,"tel"),el("p"),el("button",{className:"p",onclick:()=>{const d={name:$("s_name").value.trim(),phone:$("s_phone").value.trim()};run(async()=>{await db.doc("settings/shop").set(d);say("Shop details saved")})}},"Save"),el("p"),el("button",{onclick:()=>firebase.auth().signOut()},"Log out")]}
